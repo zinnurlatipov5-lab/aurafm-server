@@ -1,7 +1,7 @@
 const express = require('express');
 const http = require('http');
-const fs = require('fs');
 const path = require('path');
+const fs = require('fs');
 const { Server } = require('socket.io');
 
 const app = express();
@@ -10,76 +10,62 @@ const io = new Server(server, {
   cors: { origin: '*' }
 });
 
-// --- База данных: JSON-файл в постоянном хранилище /data ---
-// На Amvera файлы в /data выживают после пересборки проекта,
-// локально используется папка проекта.
-let dbPath = path.join(__dirname, 'messages.json');
-if (fs.existsSync('/data')) {
-  dbPath = path.join('/data', 'messages.json');
+// Постоянное хранилище на Amvera монтируется в /data
+const DATA_DIR = '/data';
+const MESSAGES_FILE = path.join(DATA_DIR, 'messages.json');
+const MAX_MESSAGES = 500;
+
+function loadMessages() {
+  try {
+    return JSON.parse(fs.readFileSync(MESSAGES_FILE, 'utf-8'));
+  } catch (e) {
+    return [];
+  }
 }
 
-let messages = [];
-try {
-  if (fs.existsSync(dbPath)) {
-    messages = JSON.parse(fs.readFileSync(dbPath, 'utf-8'));
+function saveMessages(list) {
+  try {
+    fs.writeFileSync(MESSAGES_FILE, JSON.stringify(list));
+  } catch (e) {
+    console.error('Не удалось сохранить базу:', e.message);
   }
-} catch (e) {
-  console.error('Ошибка чтения базы:', e);
-  messages = [];
 }
+
+let messages = loadMessages();
 console.log('База данных готова');
 
-function saveMessages() {
-  try {
-    fs.writeFileSync(dbPath, JSON.stringify(messages, null, 2));
-  } catch (e) {
-    console.error('Ошибка сохранения базы:', e);
-  }
-}
-
-app.use((req, res, next) => {
-  res.header('Access-Control-Allow-Origin', '*');
-  next();
-});
-
-// Раздаём статические файлы, если они есть в проекте (не обязательно)
-app.use(express.static(__dirname));
-
-// История сообщений
-app.get('/api/messages', (req, res) => {
-  res.json(messages);
-});
-
-// Заглушка на главной
 app.get('/', (req, res) => {
   res.send('AURA.FM server is running');
 });
 
+app.get('/api/messages', (req, res) => {
+  res.json(messages);
+});
+
 io.on('connection', (socket) => {
-  // Отправляем историю при подключении
-  socket.emit('messages', messages);
+  console.log('Новый клиент подключился');
+  socket.emit('chat_history', messages);
 
   socket.on('chat_message', (data) => {
-    if (!data || typeof data.text !== 'string') return;
-    const text = data.text.trim().slice(0, 500);
+    if (!data || typeof data.text !== 'string' || typeof data.name !== 'string') return;
+    const text = data.text.slice(0, 500).trim();
+    const name = data.name.slice(0, 20).trim();
     if (!text) return;
-    const name = (typeof data.name === 'string' && data.name.trim())
-      ? data.name.trim().slice(0, 30) : 'Гость';
 
-    const msg = {
-      name: name,
-      text: text,
-      time: new Date().toISOString()
-    };
+    const msg = { name: name || 'Гость', text: text, time: new Date().toISOString() };
     messages.push(msg);
-    // Храним максимум 500 последних сообщений
-    if (messages.length > 500) messages = messages.slice(-500);
-    saveMessages();
-    io.emit('messages', messages);
+    if (messages.length > MAX_MESSAGES) {
+      messages = messages.slice(-MAX_MESSAGES);
+    }
+    saveMessages(messages);
+    io.emit('chat_message', msg);
+  });
+
+  socket.on('disconnect', () => {
+    console.log('Клиент отключился');
   });
 });
 
-const PORT = 3000;
-server.listen(PORT, () => {
-  console.log('Сервер запущен на порту ' + PORT);
+server.listen(3000, () => {
+  console.log('Сервер запущен на порту 3000');
 });
